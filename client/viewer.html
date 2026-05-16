@@ -1,0 +1,112 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>ScreenShare - Espectador</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-layout">
+    <header>
+      <div class="header-left">
+        <h1>ScreenShare</h1>
+        <span class="role-badge role-viewer">Espectador</span>
+        <span id="room-code-badge" class="room-code-badge hidden">Sala: <span id="room-code"></span></span>
+      </div>
+      <div class="header-right">
+        <span id="connection-status" class="status status-disconnected">Desconectado</span>
+        <button id="btn-exit-stream" class="btn btn-small btn-exit hidden">Sair</button>
+        <button id="btn-theme-toggle" class="btn btn-icon" title="Alternar tema">
+          <svg id="theme-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="main-content">
+      <!-- Área principal (esquerda) -->
+      <div class="content-area">
+        <!-- Tela de entrada na sala -->
+        <section id="join-screen" class="screen">
+          <div class="centered-card">
+            <h2>Entrar em uma Sala</h2>
+            <p>Insira o código da sala para assistir à transmissão.</p>
+            <div class="join-form">
+              <input type="text" id="viewer-name-input" placeholder="Seu nome" maxlength="30" autocomplete="off">
+              <input type="text" id="room-code-input" placeholder="Código da sala" maxlength="8" autocomplete="off">
+              <button id="btn-join-room" class="btn btn-primary btn-lg">Entrar</button>
+            </div>
+            <p id="join-error" class="error hidden"></p>
+          </div>
+        </section>
+
+        <!-- Tela da sala (após entrar) -->
+        <section id="room-screen" class="screen hidden">
+          <!-- Mensagem aguardando transmissão -->
+          <div id="waiting-message" class="waiting-message">
+            <div class="spinner"></div>
+            <p>Aguardando o transmissor iniciar o compartilhamento...</p>
+          </div>
+
+          <!-- Vídeo da tela compartilhada -->
+          <div id="stream-container" class="stream-container hidden">
+            <div class="stream-toolbar">
+              <button id="btn-reset-size" class="btn-toolbar" title="Tamanho padrão">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2"/></svg>
+              </button>
+              <button id="btn-maximize" class="btn-toolbar" title="Maximizar">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              </button>
+              <button id="btn-fullscreen" class="btn-toolbar" title="Tela cheia">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
+              </button>
+            </div>
+            <video id="stream-video" autoplay playsinline></video>
+            <div class="resize-handle" id="resize-handle"></div>
+          </div>
+
+          <!-- Mensagem de transmissão encerrada -->
+          <div id="ended-message" class="ended-message hidden">
+            <h3>Transmissão Encerrada</h3>
+            <p>O transmissor finalizou o compartilhamento de tela.</p>
+            <button id="btn-leave" class="btn btn-primary btn-lg">Sair da Sala</button>
+          </div>
+        </section>
+
+        <!-- Tela de erro (transmissor saiu) -->
+        <section id="error-screen" class="screen hidden">
+          <div class="centered-card">
+            <h2>Transmissor Desconectado</h2>
+            <p>O transmissor saiu da sala. A transmissão foi encerrada.</p>
+            <button id="btn-back" class="btn btn-primary btn-lg">Voltar</button>
+          </div>
+        </section>
+      </div>
+
+      <!-- Chat sidebar (direita) -->
+      <aside id="chat-sidebar" class="chat-sidebar hidden">
+        <div class="chat-header">
+          <h3>Chat</h3>
+        </div>
+        <div id="chat-messages" class="chat-messages">
+          <!-- Mensagens inseridas via JS -->
+        </div>
+        <div class="chat-input-area">
+          <input type="text" id="chat-input" placeholder="Digite sua mensagem..." maxlength="500" autocomplete="off">
+          <button id="btn-send-chat" class="btn btn-primary btn-send">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="22" y1="2" x2="11" y2="13"/>
+              <polygon points="22 2 15 22 11 13 2 9 22 2"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
+    </div>
+  </div>
+
+  <script src="/socket.io/socket.io.js"></script>
+  <script src="viewer.js"></script>
+</body>
+</html>
