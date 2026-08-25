@@ -8,6 +8,7 @@ const state = {
   broadcasterId: null,
   peerConnection: null,
   remoteStream: null,
+  webcamStream: null,
   isWatching: false,
   isMaximized: false,
   isResizing: false,
@@ -50,6 +51,7 @@ const elements = {
   waitingMessage: document.getElementById('waiting-message'),
   streamContainer: document.getElementById('stream-container'),
   streamVideo: document.getElementById('stream-video'),
+  webcamVideo: document.getElementById('webcam-video'),
   endedMessage: document.getElementById('ended-message'),
   chatSidebar: document.getElementById('chat-sidebar'),
   chatMessages: document.getElementById('chat-messages'),
@@ -245,7 +247,20 @@ function connectWebSocket() {
     state.broadcasterId = broadcasterId;
 
     try {
-      await handleOffer(offer);
+      if (state.peerConnection && state.peerConnection.signalingState !== 'closed') {
+        console.log('[WebRTC] Renegociação - atualizando offer existente');
+        await state.peerConnection.setRemoteDescription(new RTCSessionDescription(offer));
+        const answer = await state.peerConnection.createAnswer();
+        await state.peerConnection.setLocalDescription(answer);
+        await waitForIceGathering(state.peerConnection);
+        state.socket.emit('send-answer', {
+          targetBroadcasterId: state.broadcasterId,
+          answer: state.peerConnection.localDescription
+        });
+        console.log('[WebRTC] Answer de renegociação enviada');
+      } else {
+        await handleOffer(offer);
+      }
     } catch (err) {
       console.error('[WebRTC] Erro ao processar offer:', err);
       setStatus('disconnected', 'Erro na conexão');
@@ -269,6 +284,19 @@ function connectWebSocket() {
   state.socket.on('chat-history', ({ messages }) => {
     elements.chatMessages.innerHTML = '';
     messages.forEach(msg => renderChatMessage(msg));
+  });
+
+  state.socket.on('webcam-toggled', ({ enabled }) => {
+    console.log(`[Webcam] Transmissor ${enabled ? 'ativou' : 'desativou'} webcam`);
+    if (!enabled) {
+      elements.webcamVideo.classList.add('hidden');
+      if (state.webcamStream) {
+        state.webcamStream.getTracks().forEach(t => t.stop());
+        state.webcamStream = null;
+      }
+      const webcamVideoEl = elements.webcamVideo.querySelector('video');
+      webcamVideoEl.srcObject = null;
+    }
   });
 }
 
@@ -363,26 +391,52 @@ async function handleOffer(offer) {
   state.peerConnection = new RTCPeerConnection(rtcConfig);
 
   state.peerConnection.ontrack = (event) => {
-    console.log(`[WebRTC] Track recebido: ${event.track.kind}`);
+    console.log(`[WebRTC] Track recebido: ${event.track.kind}, id: ${event.track.id}`);
 
-    if (!state.remoteStream) {
-      state.remoteStream = new MediaStream();
-    }
+    if (event.track.kind === 'video') {
+      if (!state.remoteStream) {
+        state.remoteStream = new MediaStream();
+        state.remoteStream.addTrack(event.track);
+        elements.streamVideo.srcObject = state.remoteStream;
+        showStream();
+        state.isWatching = true;
+        setStatus('watching', 'Assistindo');
 
-    state.remoteStream.addTrack(event.track);
-    elements.streamVideo.srcObject = state.remoteStream;
-    showStream();
-    state.isWatching = true;
-    setStatus('watching', 'Assistindo');
+        event.track.onended = () => {
+          console.log(`[WebRTC] Track screen encerrado`);
+        };
+      } else {
+        if (!state.webcamStream) {
+          state.webcamStream = new MediaStream();
+        }
+        state.webcamStream.addTrack(event.track);
+        const webcamVideoEl = elements.webcamVideo.querySelector('video');
+        webcamVideoEl.srcObject = state.webcamStream;
+        elements.webcamVideo.classList.remove('hidden');
+        elements.webcamVideo.style.left = '16px';
+        elements.webcamVideo.style.top = '16px';
+        elements.webcamVideo.style.width = '120px';
+        elements.webcamVideo.style.height = '90px';
+        makeDraggable(elements.webcamVideo);
+        makeResizable(elements.webcamVideo);
+        console.log('[Webcam] Track de webcam recebido');
 
-    event.track.onended = () => {
-      console.log(`[WebRTC] Track ${event.track.kind} encerrado`);
-      if (state.isWatching) {
-        closePeerConnection();
-        showEnded();
-        setStatus('waiting', 'Stream encerrado');
+        event.track.onended = () => {
+          console.log(`[WebRTC] Track webcam encerrado`);
+          elements.webcamVideo.classList.add('hidden');
+          if (state.webcamStream) {
+            state.webcamStream.getTracks().forEach(t => t.stop());
+            state.webcamStream = null;
+          }
+        };
       }
-    };
+    } else if (event.track.kind === 'audio') {
+      if (!state.remoteStream) {
+        state.remoteStream = new MediaStream();
+      }
+      state.remoteStream.addTrack(event.track);
+      elements.streamVideo.srcObject = state.remoteStream;
+    }
   };
 
   state.peerConnection.onicecandidate = (event) => {
@@ -461,7 +515,99 @@ function closePeerConnection() {
     state.remoteStream = null;
   }
 
+  if (state.webcamStream) {
+    state.webcamStream.getTracks().forEach(track => track.stop());
+    state.webcamStream = null;
+  }
+
   elements.streamVideo.srcObject = null;
+  const webcamVideoEl = elements.webcamVideo.querySelector('video');
+  webcamVideoEl.srcObject = null;
+  elements.webcamVideo.classList.add('hidden');
+  elements.webcamVideo.style.width = '120px';
+  elements.webcamVideo.style.height = '90px';
+}
+
+function makeDraggable(element) {
+  let isDragging = false;
+  let startX, startY, startLeft, startTop;
+
+  const onMouseDown = (e) => {
+    isDragging = true;
+    const rect = element.getBoundingClientRect();
+    startX = e.clientX || e.touches[0].clientX;
+    startY = e.clientY || e.touches[0].clientY;
+    startLeft = rect.left;
+    startTop = rect.top;
+    element.style.transition = 'none';
+    e.preventDefault();
+  };
+
+  const onMouseMove = (e) => {
+    if (!isDragging) return;
+    const clientX = e.clientX || e.touches[0].clientX;
+    const clientY = e.clientY || e.touches[0].clientY;
+    const deltaX = clientX - startX;
+    const deltaY = clientY - startY;
+    element.style.left = `${startLeft + deltaX}px`;
+    element.style.top = `${startTop + deltaY}px`;
+    element.style.right = 'auto';
+    element.style.bottom = 'auto';
+  };
+
+  const onMouseUp = () => {
+    isDragging = false;
+  };
+
+  element.addEventListener('mousedown', onMouseDown);
+  element.addEventListener('touchstart', onMouseDown, { passive: false });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('touchmove', onMouseMove, { passive: false });
+  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('touchend', onMouseUp);
+}
+
+function makeResizable(element) {
+  const handle = element.querySelector('.webcam-resize-handle');
+  if (!handle) return;
+
+  let isResizing = false;
+  let startX, startY, startWidth, startHeight;
+
+  const onMouseDown = (e) => {
+    isResizing = true;
+    startX = e.clientX || e.touches[0].clientX;
+    startY = e.clientY || e.touches[0].clientY;
+    const rect = element.getBoundingClientRect();
+    startWidth = rect.width;
+    startHeight = rect.height;
+    element.style.transition = 'none';
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onMouseMove = (e) => {
+    if (!isResizing) return;
+    const clientX = e.clientX || e.touches[0].clientX;
+    const clientY = e.clientY || e.touches[0].clientY;
+    const deltaX = clientX - startX;
+    const deltaY = clientY - startY;
+    const newWidth = Math.max(80, startWidth + deltaX);
+    const newHeight = Math.max(60, startHeight + deltaY);
+    element.style.width = `${newWidth}px`;
+    element.style.height = `${newHeight}px`;
+  };
+
+  const onMouseUp = () => {
+    isResizing = false;
+  };
+
+  handle.addEventListener('mousedown', onMouseDown);
+  handle.addEventListener('touchstart', onMouseDown, { passive: false });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('touchmove', onMouseMove, { passive: false });
+  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('touchend', onMouseUp);
 }
 
 elements.btnJoinRoom.addEventListener('click', joinRoom);

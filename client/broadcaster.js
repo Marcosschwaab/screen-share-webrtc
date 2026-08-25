@@ -6,10 +6,12 @@ const state = {
   socket: null,
   roomId: null,
   localStream: null,
+  webcamStream: null,
   peerConnections: new Map(),
   viewers: new Map(),
   isStreaming: false,
-  isPreviewVisible: true
+  isPreviewVisible: true,
+  isWebcamEnabled: false
 };
 
 const rtcConfig = {
@@ -35,6 +37,8 @@ const elements = {
   themeIcon: document.getElementById('theme-icon'),
   btnTogglePreview: document.getElementById('btn-toggle-preview'),
   previewEyeIcon: document.getElementById('preview-eye-icon'),
+  btnToggleWebcam: document.getElementById('btn-toggle-webcam'),
+  webcamIcon: document.getElementById('webcam-icon'),
   roomCode: document.getElementById('room-code'),
   roomCard: document.getElementById('room-card'),
   connectionStatus: document.getElementById('connection-status'),
@@ -44,6 +48,8 @@ const elements = {
   noViewersMsg: document.getElementById('no-viewers-msg'),
   previewContainer: document.getElementById('preview-container'),
   previewVideo: document.getElementById('preview-video'),
+  webcamPreview: document.getElementById('webcam-preview'),
+  webcamPreviewVideo: document.getElementById('webcam-preview-video'),
   chatSidebar: document.getElementById('chat-sidebar'),
   chatMessages: document.getElementById('chat-messages'),
   chatInput: document.getElementById('chat-input'),
@@ -98,6 +104,194 @@ function togglePreview() {
     elements.previewEyeIcon.innerHTML = '<path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/><line x1="1" y1="1" x2="23" y2="23"/>';
     elements.previewVideo.srcObject = null;
   }
+}
+
+async function toggleWebcam() {
+  if (!state.isStreaming) {
+    alert('Inicie o compartilhamento de tela primeiro.');
+    return;
+  }
+
+  if (state.isWebcamEnabled) {
+    disableWebcam();
+  } else {
+    await enableWebcam();
+  }
+}
+
+async function enableWebcam() {
+  try {
+    state.webcamStream = await navigator.mediaDevices.getUserMedia({
+      video: { width: 320, height: 240, facingMode: 'user' },
+      audio: true
+    });
+
+    state.isWebcamEnabled = true;
+    elements.webcamPreviewVideo.srcObject = state.webcamStream;
+    elements.webcamPreview.classList.remove('hidden');
+    elements.webcamPreview.style.left = '16px';
+    elements.webcamPreview.style.top = '16px';
+    elements.webcamPreview.style.width = '120px';
+    elements.webcamPreview.style.height = '90px';
+    makeDraggable(elements.webcamPreview);
+    makeResizable(elements.webcamPreview);
+    elements.btnToggleWebcam.classList.add('active');
+    elements.btnToggleWebcam.title = 'Desativar webcam';
+    elements.webcamIcon.innerHTML = '<path d="M16 16v1a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h2m5.66 0H14a2 2 0 0 1 2 2v3.34l1 1L23 7v10"/><line x1="1" y1="1" x2="23" y2="23"/>';
+
+    for (const [viewerId, pc] of state.peerConnections) {
+      const webcamTrack = state.webcamStream.getTracks()[0];
+      if (webcamTrack) {
+        pc.addTrack(webcamTrack);
+      }
+      const audioTrack = state.webcamStream.getAudioTracks()[0];
+      if (audioTrack) {
+        pc.addTrack(audioTrack);
+      }
+
+      const newOffer = await pc.createOffer();
+      await pc.setLocalDescription(newOffer);
+      await waitForIceGathering(pc);
+
+      state.socket.emit('send-offer', {
+        targetViewerId: viewerId,
+        offer: pc.localDescription
+      });
+
+      console.log(`[Webcam] Renegociação enviada para ${viewerId}`);
+    }
+
+    console.log('[Webcam] Ativada');
+    state.socket.emit('webcam-toggle', { enabled: true });
+  } catch (err) {
+    console.error('[Webcam] Erro ao ativar:', err);
+    if (err.name === 'NotAllowedError') {
+      alert('Permissão de câmera negada.');
+    } else {
+      alert('Erro ao acessar a webcam.');
+    }
+  }
+}
+
+async function disableWebcam() {
+  if (state.webcamStream) {
+    state.webcamStream.getTracks().forEach(track => track.stop());
+    state.webcamStream = null;
+  }
+
+  state.isWebcamEnabled = false;
+  elements.webcamPreviewVideo.srcObject = null;
+  elements.webcamPreview.classList.add('hidden');
+  elements.webcamPreview.style.width = '120px';
+  elements.webcamPreview.style.height = '90px';
+  elements.btnToggleWebcam.classList.remove('active');
+  elements.btnToggleWebcam.title = 'Ativar webcam';
+  elements.webcamIcon.innerHTML = '<path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>';
+
+  for (const [viewerId, pc] of state.peerConnections) {
+    const senders = pc.getSenders();
+    for (const sender of senders) {
+      if (sender.track && (sender.track.kind === 'video' || sender.track.kind === 'audio') && state.localStream && !state.localStream.getTracks().includes(sender.track)) {
+        pc.removeTrack(sender);
+      }
+    }
+
+    const newOffer = await pc.createOffer();
+    await pc.setLocalDescription(newOffer);
+    await waitForIceGathering(pc);
+
+    state.socket.emit('send-offer', {
+      targetViewerId: viewerId,
+      offer: pc.localDescription
+    });
+
+    console.log(`[Webcam] Renegociação (remoção) enviada para ${viewerId}`);
+  }
+
+  console.log('[Webcam] Desativada');
+  state.socket.emit('webcam-toggle', { enabled: false });
+}
+
+function makeResizable(element) {
+  const handle = element.querySelector('.webcam-resize-handle');
+  if (!handle) return;
+
+  let isResizing = false;
+  let startX, startY, startWidth, startHeight;
+
+  const onMouseDown = (e) => {
+    isResizing = true;
+    startX = e.clientX || e.touches[0].clientX;
+    startY = e.clientY || e.touches[0].clientY;
+    const rect = element.getBoundingClientRect();
+    startWidth = rect.width;
+    startHeight = rect.height;
+    element.style.transition = 'none';
+    e.preventDefault();
+    e.stopPropagation();
+  };
+
+  const onMouseMove = (e) => {
+    if (!isResizing) return;
+    const clientX = e.clientX || e.touches[0].clientX;
+    const clientY = e.clientY || e.touches[0].clientY;
+    const deltaX = clientX - startX;
+    const deltaY = clientY - startY;
+    const newWidth = Math.max(80, startWidth + deltaX);
+    const newHeight = Math.max(60, startHeight + deltaY);
+    element.style.width = `${newWidth}px`;
+    element.style.height = `${newHeight}px`;
+  };
+
+  const onMouseUp = () => {
+    isResizing = false;
+  };
+
+  handle.addEventListener('mousedown', onMouseDown);
+  handle.addEventListener('touchstart', onMouseDown, { passive: false });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('touchmove', onMouseMove, { passive: false });
+  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('touchend', onMouseUp);
+}
+
+function makeDraggable(element) {
+  let isDragging = false;
+  let startX, startY, startLeft, startTop;
+
+  const onMouseDown = (e) => {
+    isDragging = true;
+    const rect = element.getBoundingClientRect();
+    startX = e.clientX || e.touches[0].clientX;
+    startY = e.clientY || e.touches[0].clientY;
+    startLeft = rect.left;
+    startTop = rect.top;
+    element.style.transition = 'none';
+    e.preventDefault();
+  };
+
+  const onMouseMove = (e) => {
+    if (!isDragging) return;
+    const clientX = e.clientX || e.touches[0].clientX;
+    const clientY = e.clientY || e.touches[0].clientY;
+    const deltaX = clientX - startX;
+    const deltaY = clientY - startY;
+    element.style.left = `${startLeft + deltaX}px`;
+    element.style.top = `${startTop + deltaY}px`;
+    element.style.right = 'auto';
+    element.style.bottom = 'auto';
+  };
+
+  const onMouseUp = () => {
+    isDragging = false;
+  };
+
+  element.addEventListener('mousedown', onMouseDown);
+  element.addEventListener('touchstart', onMouseDown, { passive: false });
+  document.addEventListener('mousemove', onMouseMove);
+  document.addEventListener('touchmove', onMouseMove, { passive: false });
+  document.addEventListener('mouseup', onMouseUp);
+  document.addEventListener('touchend', onMouseUp);
 }
 
 function renderViewers() {
@@ -347,6 +541,16 @@ function stopStreaming() {
     state.localStream = null;
   }
 
+  if (state.webcamStream) {
+    state.webcamStream.getTracks().forEach(track => track.stop());
+    state.webcamStream = null;
+  }
+
+  state.isWebcamEnabled = false;
+  elements.webcamPreview.srcObject = null;
+  elements.webcamPreview.classList.add('hidden');
+  elements.btnToggleWebcam.classList.remove('active');
+
   elements.previewVideo.srcObject = null;
   elements.previewContainer.classList.add('hidden');
   elements.btnStartStream.classList.remove('hidden');
@@ -504,6 +708,8 @@ elements.chatInput.addEventListener('keydown', (e) => {
 elements.btnThemeToggle.addEventListener('click', toggleTheme);
 
 elements.btnTogglePreview.addEventListener('click', togglePreview);
+
+elements.btnToggleWebcam.addEventListener('click', toggleWebcam);
 
 initTheme();
 connectWebSocket();

@@ -180,6 +180,15 @@ io.on('connection', (socket) => {
     console.log(`[Chat] ${senderName} (${roomId}): ${message.trim()}`);
   });
 
+  // --- Webcam: transmissor ativa/desativa webcam ---
+  socket.on('webcam-toggle', ({ enabled }) => {
+    const roomId = getRoomId(socket.id);
+    if (!roomId) return;
+
+    socket.to(roomId).emit('webcam-toggled', { enabled });
+    console.log(`[Webcam] Transmissor ${enabled ? 'ativou' : 'desativou'} webcam na sala ${roomId}`);
+  });
+
   // --- Desconexão ---
   socket.on('disconnect', () => {
     console.log(`[WS] Desconectado: ${socket.id}`);
